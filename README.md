@@ -15,17 +15,82 @@ What this repository adds is the adaptation to fall recovery: the state the worl
 
 ## Status
 
-First run in Isaac Lab 2.3.2 on 2026-12-08 (RTX PRO 4000, 4096 robots). Results are being produced and are not in this repository yet.
+First run in Isaac Lab 2.3.2 on 2026-12-08 (RTX PRO 4000, 4096 robots); see [First results](#first-results).
 
 | Part | State |
 |---|---|
 | Fitting a world model to the trained policy (`G1-Fall-Recovery-RWM-Fit-v0`, `train.py`) | runs in Isaac Lab |
-| Evaluation against the simulator and figures (`evaluate_world_model.py`, `plot_world_model.py`) | run in Isaac Lab, so far on an early checkpoint only |
+| Evaluation against the simulator and figures (`evaluate_world_model.py`, `plot_world_model.py`) | run in Isaac Lab on both trained models |
 | Runner, normalizers, checkpoints, frozen policy, open-loop rollout, imagined rewards | covered by the simulator-free tests in `tests/` |
 | Training from scratch (`G1-Fall-Recovery-RWM-Pretrain-v0`) | not run yet |
 | Training in imagination (`G1-Fall-Recovery-RWM-Imagine-v0`) | not run yet, settings are a first guess |
 | `scripts/setup_rwm.sh` | not run yet: the first run loaded the fork through `PYTHONPATH` instead (see below) |
 | ANYmal D reference task | not run yet |
+
+## First results
+
+One night of compute, one seed, no tuning: read these as a first look, not as a benchmark.
+
+Two world models were fitted to the same frozen policy (`g1_fall_recovery`, checkpoint 2999), five heads each:
+
+| Model | History | Training | Wall-clock |
+|---|---|---|---|
+| `h32` | 32 steps (0.64 s), the upstream setting | 250 iterations | 31 min |
+| `h8` | 8 steps (0.16 s) | 600 iterations | 60 min |
+
+The two differ in history **and** in training length, so their comparison is not controlled. Each was tested on 512 simulated robots per condition, about 10,000 two-second predictions per condition. Figures are in `media/`.
+
+### The model can imagine the get-up
+
+![An episode imagined by the h8 world model](media/h8/wm-getup-light.png)
+
+The `h8` model sees 0.16 s of an episode, then only the actions. Its pelvis height stays within 2.1 cm of the simulator (median over 128 robots) half-way through the get-up and within 1.6 cm at 2 s; the error then grows to about 5 cm from 4 s on. The robots shown are the first three of the evaluation, not selected.
+
+Prediction error on the training distribution, `h8`, mean absolute error:
+
+| | after 0.02 s | after 1 s | after 2 s |
+|---|---|---|---|
+| pelvis height | 0.2 cm | 0.6 cm | 1.8 cm |
+| joint positions | 0.004 rad | 0.019 rad | 0.059 rad |
+| joint torques | 0.46 Nm | 0.85 Nm | 2.2 Nm |
+| feet contact, accuracy | 99.3 % | 98.0 % | 88.0 % |
+
+Predictions hold for about one second and then degrade quickly (`media/h8/wm-drift-light.png`). The actions come from a policy that was reacting to the real robot: once the imagined robot has drifted, those actions no longer balance it. This open-loop test is therefore harsher than imagined training, where the policy acts on the imagined state.
+
+With the upstream 32-step history the get-up is over before the model predicts anything, and the `h32` model's imagined robot slowly sinks while standing (`media/h32/wm-getup-light.png`, 20 cm of height error after 4 s).
+
+### Does the ensemble know when it is wrong?
+
+![Error and ensemble disagreement per condition, h8](media/h8/wm-uncertainty-light.png)
+
+| Condition (`h8`) | Error | Ensemble disagreement | Rank correlation inside the condition |
+|---|---|---|---|
+| training (stochastic policy) | 0.14 | 1.47 | 0.86 |
+| deterministic policy | 0.15 | 1.28 | 0.94 |
+| action noise 0.5 | 0.13 | 1.35 | 0.94 |
+| action noise 1 | 0.31 | 4.71 | -0.20 |
+| action noise 2 (robots fall) | 0.97 | 9.72 | -0.22 |
+| early policy, checkpoint 150 (never stands) | 0.68 | 4.85 | -0.20 |
+| kick up to 1 m/s | 0.17 | 1.34 | 0.92 |
+| kick up to 2 m/s | 0.20 | 1.46 | 0.94 |
+
+Error is the mean absolute error on the normalized state, averaged over the two seconds; the disagreement is the standard deviation across the five heads, summed over the state.
+
+What works:
+
+- **Unfamiliar situations are flagged.** Strong action noise and the early policy raise the disagreement three to seven times.
+- **On familiar data the ranking is good.** Predictions the ensemble is more unsure about are more wrong (rank correlation 0.86, monotone over ten groups).
+- **The rare phase is flagged.** The get-up is about 5 % of the data: predictions that start in it are four times more wrong and 2.6 times more uncertain than the others.
+
+What does not:
+
+- **Disturbances the model cannot see.** A kick raises the error by 13 to 36 % and the disagreement by at most 14 %: nothing in the model's inputs tells it the kick happened.
+- **The scale is not trustworthy across situations.** The early policy is more than twice as wrong as action noise 1 for the same disagreement.
+- **No ranking far from the data.** Inside the strongly unfamiliar conditions the rank correlation is slightly negative.
+
+Not measured: calibration in the strict sense (whether the predicted spread matches the size of the errors), anything on the 14 finger joints separately, more than one seed, and whether a policy trained in imagination with this penalty works.
+
+The raw evaluation files, logs and the two checkpoints are not in git. The exact commands of the run are in `scripts/pod_pipeline_2026-12-08.sh`.
 
 ## What the world model predicts
 
